@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>光栅衍射动态可视化 (单缝因子 vs 多缝因子)</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f4f6f8;
+            color: #333;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+        }
+        .container {
+            background: white;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+            border-radius: 12px;
+            padding: 20px;
+            width: 90%;
+            max-width: 900px;
+        }
+        canvas {
+            width: 100%;
+            height: 400px;
+            background-color: #fff;
+            border-bottom: 2px solid #eee;
+            cursor: crosshair;
+        }
+        .controls {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin-top: 20px;
+            padding: 15px;
+            background: #f8f9fa;
+            border-radius: 8px;
+        }
+        .control-group {
+            display: flex;
+            flex-direction: column;
+        }
+        label {
+            font-weight: 600;
+            margin-bottom: 5px;
+            display: flex;
+            justify-content: space-between;
+        }
+        input[type=range] {
+            width: 100%;
+            cursor: pointer;
+        }
+        .legend {
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            margin-top: 15px;
+            font-size: 14px;
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            cursor: pointer;
+            user-select: none;
+            padding: 5px 10px;
+            border-radius: 4px;
+            transition: background 0.2s;
+        }
+        .legend-item:hover { background: #eee; }
+        .color-box {
+            width: 15px;
+            height: 15px;
+            margin-right: 8px;
+            border-radius: 3px;
+        }
+        .btn {
+            background-color: #007bff;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+            transition: background 0.3s;
+            margin-top: 10px;
+            width: 100%;
+        }
+        .btn:hover { background-color: #0056b3; }
+        .btn.active { background-color: #dc3545; }
+        .info-panel {
+            margin-top: 15px;
+            font-size: 0.9em;
+            color: #666;
+            line-height: 1.5;
+            background: #eef2f5;
+            padding: 10px;
+            border-radius: 6px;
+        }
+        .missing-order-alert {
+            color: #d63384;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2 style="text-align: center;">光栅衍射光强分布可视化</h2>
+    
+    <!-- Canvas Area -->
+    <canvas id="diffractionCanvas"></canvas>
+
+    <!-- Legend -->
+    <div class="legend">
+        <div class="legend-item" onclick="toggleLayer('envelope')">
+            <div class="color-box" style="background: rgba(231, 76, 60, 0.3); border: 2px dashed #e74c3c;"></div>
+            单缝衍射因子 (包络线)
+        </div>
+        <div class="legend-item" onclick="toggleLayer('interference')">
+            <div class="color-box" style="background: rgba(52, 152, 219, 0.2);"></div>
+            多缝干涉因子 (纯干涉)
+        </div>
+        <div class="legend-item" onclick="toggleLayer('total')">
+            <div class="color-box" style="background: linear-gradient(to bottom, #2c3e50, #4ca1af);"></div>
+            最终光强 (乘积)
+        </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="controls">
+        <div class="control-group">
+            <label>缝数 (N): <span id="valN">5</span></label>
+            <input type="range" id="rangeN" min="1" max="20" step="1" value="5">
+        </div>
+        <div class="control-group">
+            <label>缝宽 (a): <span id="valA">1.0</span> μm</label>
+            <input type="range" id="rangeA" min="0.5" max="5.0" step="0.1" value="2.0">
+        </div>
+        <div class="control-group">
+            <label>光栅常数 (d): <span id="valD">3.0</span> μm</label>
+            <input type="range" id="rangeD" min="1.0" max="15.0" step="0.1" value="6.0">
+        </div>
+        <div class="control-group" style="justify-content: flex-end;">
+            <button class="btn" id="animBtn" onclick="toggleAnimation()">▶ 播放动态演变 (N=1 -> 20)</button>
+        </div>
+    </div>
+
+    <!-- Explanation -->
+    <div class="info-panel">
+        <div><strong>当前比值 d/a = <span id="ratioDA">3.0</span></strong></div>
+        <div id="missingOrderText" class="missing-order-alert"></div>
+        <hr style="border:0; border-top:1px solid #ccc; margin:5px 0;">
+        <ul>
+            <li><strong>红色虚线 (单缝因子)</strong>：限制了光强的最大范围。它的宽度由缝宽 <em>a</em> 决定（a 越大，包络越窄）。</li>
+            <li><strong>灰色背景峰 (干涉因子)</strong>：如果只有干涉没有衍射，所有峰都一样高。峰的间距由 <em>d</em> 决定，峰的锐度由 <em>N</em> 决定。</li>
+            <li><strong>深色实线 (最终结果)</strong>：两者的乘积。注意观察当干涉主极大刚好落在衍射最小值（红线触底）时，发生的<strong>缺级现象</strong>。</li>
+        </ul>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('diffractionCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // Config
+    let width, height;
+    const wavelength = 0.5; // um (500nm green light)
+    const scaleX = 200; // Visual scaling for X axis
+
+    // State
+    let params = {
+        N: 5,
+        a: 2.0,
+        d: 6.0
+    };
+    
+    let layers = {
+        envelope: true,
+        interference: true,
+        total: true
+    };
+
+    let isAnimating = false;
+    let animationFrame;
+
+    // UI Elements
+    const ui = {
+        N: document.getElementById('rangeN'),
+        a: document.getElementById('rangeA'),
+        d: document.getElementById('rangeD'),
+        valN: document.getElementById('valN'),
+        valA: document.getElementById('valA'),
+        valD: document.getElementById('valD'),
+        ratioDA: document.getElementById('ratioDA'),
+        missingText: document.getElementById('missingOrderText'),
+        animBtn: document.getElementById('animBtn')
+    };
+
+    // Initialization
+    function resize() {
+        canvas.width = canvas.parentElement.clientWidth;
+        canvas.height = 400;
+        width = canvas.width;
+        height = canvas.height;
+        draw();
+    }
+    window.addEventListener('resize', resize);
+
+    // Math Functions
+    function sinc(x) {
+        if (Math.abs(x) < 0.0001) return 1;
+        return Math.sin(x) / x;
+    }
+
+    // Main Draw Function
+    function draw() {
+        ctx.clearRect(0, 0, width, height);
+        
+        // Setup coordinate system
+        // Origin at (width/2, height - 30)
+        const ox = width / 2;
+        const oy = height - 30;
+        const maxAmpHeight = height - 80; // Max pixel height for Intensity = 1
+
+        // Pre-calculations
+        const k = 2 * Math.PI / wavelength; // wave number
+        // X axis represents sin(theta). Let's span from -0.5 to 0.5 roughly
+        // If scaleX is 200, then x_pixel = 200 * sin(theta)
+        
+        // Draw Grid & Axis
+        ctx.beginPath();
+        ctx.strokeStyle = '#ddd';
+        ctx.lineWidth = 1;
+        // X Axis
+        ctx.moveTo(0, oy); ctx.lineTo(width, oy);
+        // Y Axis
+        ctx.moveTo(ox, 0); ctx.lineTo(ox, height);
+        ctx.stroke();
+
+        // ----------------------------------------------------
+        // Layer 1: Interference Factor (Normalized to 1 for visualization)
+        // I_int ~ (sin(N*beta) / sin(beta))^2 / N^2
+        // ----------------------------------------------------
+        if (layers.interference) {
+            ctx.beginPath();
+            ctx.strokeStyle = 'rgba(189, 195, 199, 0.5)';
+            ctx.fillStyle = 'rgba(52, 152, 219, 0.1)';
+            ctx.lineWidth = 1;
+            
+            for (let px = 0; px < width; px+=1) {
+                const x_offset = px - ox;
+                const sinTheta = x_offset / (scaleX * 4); // scaling factor
+                
+                const beta = (Math.PI * params.d * sinTheta) / wavelength;
+                
+                let val = 0;
+                // Limit for beta -> m*pi
+                if (Math.abs(Math.sin(beta)) < 1e-6) {
+                    val = 1; // Normalized peak (N^2 / N^2)
+                } else {
+                    const num = Math.sin(params.N * beta);
+                    const den = Math.sin(beta);
+                    val = (num / den) ** 2 / (params.N ** 2);
+                }
+
+                const py = oy - val * maxAmpHeight;
+                if (px === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+            ctx.stroke();
+            ctx.lineTo(width, oy);
+            ctx.lineTo(0, oy);
+            ctx.fill();
+        }
+
+        // ----------------------------------------------------
+        // Layer 2: Single Slit Diffraction Envelope
+        // I_diff = sinc^2(alpha)
+        // ----------------------------------------------------
+        if (layers.envelope) {
+            ctx.beginPath();
+            ctx.strokeStyle = '#e74c3c';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([5, 5]); // Dashed line
+            
+            for (let px = 0; px < width; px++) {
+                const x_offset = px - ox;
+                const sinTheta = x_offset / (scaleX * 4);
+                
+                const alpha = (Math.PI * params.a * sinTheta) / wavelength;
+                const val = sinc(alpha) ** 2;
+
+                const py = oy - val * maxAmpHeight;
+                if (px === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]); // Reset dash
+        }
+
+        // ----------------------------------------------------
+        // Layer 3: Total Intensity (Product)
+        // ----------------------------------------------------
+        if (layers.total) {
+            ctx.beginPath();
+            // Gradient fill
+            const grad = ctx.createLinearGradient(0, 0, 0, height);
+            grad.addColorStop(0, '#2c3e50');
+            grad.addColorStop(1, '#4ca1af');
+            ctx.fillStyle = grad;
+            ctx.strokeStyle = '#2c3e50';
+            ctx.lineWidth = 2;
+
+            for (let px = 0; px < width; px++) {
+                const x_offset = px - ox;
+                const sinTheta = x_offset / (scaleX * 4);
+
+                const alpha = (Math.PI * params.a * sinTheta) / wavelength;
+                const beta = (Math.PI * params.d * sinTheta) / wavelength;
+
+                const diffFactor = sinc(alpha) ** 2;
+                let intFactor = 0;
+                
+                if (Math.abs(Math.sin(beta)) < 1e-6) {
+                    intFactor = 1;
+                } else {
+                    intFactor = (Math.sin(params.N * beta) / Math.sin(beta)) ** 2 / (params.N ** 2);
+                }
+
+                const totalI = diffFactor * intFactor;
+                const py = oy - totalI * maxAmpHeight;
+
+                if (px === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+            
+            // Close path for fill
+            ctx.lineTo(width, oy);
+            ctx.lineTo(0, oy);
+            ctx.closePath();
+            ctx.globalAlpha = 0.6;
+            ctx.fill();
+            ctx.globalAlpha = 1.0;
+            ctx.stroke();
+        }
+        
+        // Draw Missing Order Markers
+        drawMissingOrders(ox, oy);
+    }
+
+    function drawMissingOrders(ox, oy) {
+        const ratio = parseFloat((params.d / params.a).toFixed(2));
+        // Check if ratio is close to integer
+        if (Math.abs(ratio - Math.round(ratio)) < 0.05 && Math.round(ratio) > 0) {
+            const k = Math.round(ratio);
+            ui.missingText.textContent = `⚠️ 检测到缺级现象：第 ${k} 级、${2*k} 级... 干涉主极大消失`;
+            
+            // Draw visual markers
+            ctx.fillStyle = '#d63384';
+            ctx.textAlign = 'center';
+            ctx.font = '12px sans-serif';
+            
+            // Calculate pixel position for k-th order
+            // d * sinTheta = k * lambda
+            // sinTheta = k * lambda / d
+            // px = ox + sinTheta * scaleX * 4
+            
+            const orders = [-k, k]; // Show +/- k order
+            orders.forEach(order => {
+                const sinTheta = (order * wavelength) / params.d;
+                const px = ox + sinTheta * scaleX * 4;
+                
+                if (px > 0 && px < width) {
+                    // Arrow
+                    ctx.beginPath();
+                    ctx.moveTo(px, oy - 10);
+                    ctx.lineTo(px - 5, oy - 25);
+                    ctx.lineTo(px + 5, oy - 25);
+                    ctx.fill();
+                    ctx.fillText(`缺级 k=${Math.abs(order)}`, px, oy - 30);
+                }
+            });
+
+        } else {
+            ui.missingText.textContent = "";
+        }
+        
+        ui.ratioDA.textContent = ratio.toFixed(1);
+    }
+
+    // Interaction Handlers
+    function updateParams() {
+        params.N = parseInt(ui.N.value);
+        params.a = parseFloat(ui.a.value);
+        // Ensure d > a visually helps, but physically d must be > a for slits to exist.
+        // If d < a, it overlaps. Let's enforce d >= a in UI logic?
+        // For physics visualization, let's just allow it but clamp d min to a
+        if (parseFloat(ui.d.value) < params.a) {
+             ui.d.value = params.a;
+        }
+        params.d = parseFloat(ui.d.value);
+
+        ui.valN.textContent = params.N;
+        ui.valA.textContent = params.a.toFixed(1);
+        ui.valD.textContent = params.d.toFixed(1);
+
+        draw();
+    }
+
+    ui.N.addEventListener('input', updateParams);
+    ui.a.addEventListener('input', updateParams);
+    ui.d.addEventListener('input', updateParams);
+
+    function toggleLayer(layerName) {
+        layers[layerName] = !layers[layerName];
+        draw();
+    }
+    
+    // Animation Logic
+    function toggleAnimation() {
+        if (isAnimating) {
+            stopAnimation();
+        } else {
+            startAnimation();
+        }
+    }
+
+    function startAnimation() {
+        isAnimating = true;
+        ui.animBtn.classList.add('active');
+        ui.animBtn.textContent = "⏹ 停止演示";
+        
+        // Animation sequence: 
+        // 1. Reset N to 1
+        // 2. Increase N to 20 slowly
+        // 3. Maybe tweak d/a slightly
+        
+        let nValue = 1;
+        ui.N.value = 1;
+        updateParams();
+
+        let direction = 1;
+        let lastTime = 0;
+        const speed = 200; // ms per step
+
+        function loop(timestamp) {
+            if (!isAnimating) return;
+            
+            if (timestamp - lastTime > speed) {
+                nValue += direction;
+                if (nValue >= 20) direction = -1;
+                if (nValue <= 1) direction = 1;
+                
+                ui.N.value = nValue;
+                updateParams();
+                lastTime = timestamp;
+            }
+            animationFrame = requestAnimationFrame(loop);
+        }
+        animationFrame = requestAnimationFrame(loop);
+    }
+
+    function stopAnimation() {
+        isAnimating = false;
+        ui.animBtn.classList.remove('active');
+        ui.animBtn.textContent = "▶ 播放动态演变 (N=1 -> 20)";
+        cancelAnimationFrame(animationFrame);
+    }
+
+    // Initial draw
+    resize();
+
+</script>
+
+</body>
+</html>
